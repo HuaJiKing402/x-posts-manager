@@ -481,6 +481,11 @@ select:focus{border-color:var(--accent);box-shadow:0 0 0 3.5px var(--accent-soft
   font-variant-numeric:tabular-nums;
 }
 .sheet .stats span:last-child{border-right:0}
+.why{
+  margin:0 0 16px;padding:10px 12px;border-radius:10px;
+  background:var(--red-bg);color:var(--red);
+  font-size:12.5px;line-height:1.6;word-break:break-word;
+}
 .actions{display:flex;flex-wrap:wrap;gap:8px}
 .actions button{padding:7px 14px;font-size:13px}
 .mprev{position:relative;border-radius:12px;overflow:hidden;background:var(--card);box-shadow:0 0 0 .5px var(--hair)}
@@ -545,6 +550,8 @@ select:focus{border-color:var(--accent);box-shadow:0 0 0 3.5px var(--accent-soft
 </head>
 <body>
 
+<!-- 根组件的模板。用 <template> 而不是内联字符串：IDE 能当 HTML 高亮，也不会被 CSP 当成内联脚本 -->
+<template id="app-tpl">
 <header class="topbar">
   <div class="tb">
     <div class="brand">
@@ -552,12 +559,13 @@ select:focus{border-color:var(--accent);box-shadow:0 0 0 3.5px var(--accent-soft
       <div class="bt"><b>点赞存档</b><span>Archive</span></div>
     </div>
     <div class="tb-right">
-      <div class="pathpill">
+      <div class="pathpill" :title="state.root">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h7A1.5 1.5 0 0 1 19 10v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 3 17z"/></svg>
-        <code id="rootPath">…</code>
+        <code id="rootPath">{{ state.root || '…' }}</code>
       </div>
-      <button class="ghost tiny" id="btnOpenRoot">打开</button>
-      <button class="ghost tiny" id="btnChangeRoot">更改</button>
+      <button class="ghost tiny" id="btnOpenRoot" @click="reveal([])">打开</button>
+      <button class="ghost tiny" id="btnChangeRoot" @click="changeRoot">更改</button>
+      <button class="tiny" id="btnQuit" title="结束后台程序" @click="quit">退出</button>
     </div>
   </div>
 </header>
@@ -572,13 +580,13 @@ select:focus{border-color:var(--accent);box-shadow:0 0 0 3.5px var(--accent-soft
   </section>
 
   <section class="metrics">
-    <div class="metric"><span class="k">全部条目</span><b id="mTotal">0</b><div class="meter"><i id="mb1"></i></div></div>
-    <div class="metric"><span class="k">已存档</span><b id="mArch">0</b><div class="meter"><i id="mb2"></i></div></div>
-    <div class="metric"><span class="k">媒体文件</span><b id="mMediaCnt">0</b><div class="meter"><i id="mb3"></i></div></div>
-    <div class="metric"><span class="k">本地占用</span><b id="mSize">0<small>MB</small></b><div class="meter"><i id="mb4"></i></div></div>
+    <div class="metric"><span class="k">全部条目</span><b>{{ total }}</b><div class="meter"><i id="mb1" :style="{ width: total ? '100%' : '0' }"></i></div></div>
+    <div class="metric"><span class="k">已存档</span><b>{{ archived }}</b><div class="meter"><i id="mb2" :style="{ width: archivedPct }"></i></div></div>
+    <div class="metric"><span class="k">媒体文件</span><b>{{ mediaCount }}</b><div class="meter"><i id="mb3" :style="{ width: mediaCount ? '100%' : '0' }"></i></div></div>
+    <div class="metric"><span class="k">本地占用</span><b>{{ sizeMb }}<small v-if="sizeMb">MB</small></b><div class="meter"><i id="mb4" :style="{ width: size ? '100%' : '0' }"></i></div></div>
   </section>
 
-  <section class="panel" id="guide">
+  <section class="panel" id="guide" v-show="state.guideOpen">
     <div class="phead">
       <div>
         <h2>获取点赞列表</h2>
@@ -594,12 +602,12 @@ select:focus{border-color:var(--accent);box-shadow:0 0 0 3.5px var(--accent-soft
         <ol class="howto">
           <li>Chrome 打开 <code>x.com/i/history/likes</code>，按 <b>F12</b> 切到 <b>Network</b></li>
           <li>筛选框输入 <code>Likes</code>，按 F5 刷新，找到那条 <code>graphql/…/Likes</code> 请求</li>
-          <li>右键它 → <b>Copy</b> → <b>Copy as cURL</b>，粘贴到下面</li>
+          <li>右键它 → <b>Copy</b> → <b>Copy as cURL</b>，在页面任意位置直接粘贴</li>
         </ol>
-        <textarea id="curlBox" rows="3" placeholder="curl 'https://x.com/i/api/graphql/.../Likes?variables=...' -H 'cookie: auth_token=...; ct0=...'"></textarea>
+        <textarea id="curlBox" rows="3" v-model="state.curl" placeholder="curl 'https://x.com/i/api/graphql/.../Likes?variables=...' -H 'cookie: auth_token=...; ct0=...'"></textarea>
         <div class="import-row">
-          <button class="primary" id="btnSync">开始抓取</button>
-          <span class="hint" id="syncMsg"></span>
+          <button class="primary" id="btnSync" :disabled="state.syncing" @click="startSync">{{ state.syncing ? '抓取中…' : '开始抓取' }}</button>
+          <span class="hint" id="syncMsg">{{ state.syncMsg }}</span>
         </div>
         <p class="hint" style="margin:10px 0 0">这段 cURL 里已经带着 <code>auth_token</code>（HttpOnly，JS 读不到）、<code>ct0</code>，以及当次的 queryId / features，所以应用可以自己翻页，不需要再贴脚本。</p>
       </div>
@@ -607,34 +615,208 @@ select:focus{border-color:var(--accent);box-shadow:0 0 0 3.5px var(--accent-soft
       <details class="method">
         <summary>备用方式：控制台脚本</summary>
         <div class="snippet">
-          <pre id="snippet">(async()=&gt;{try{
+          <pre id="snippet">{{ snippet }}</pre>
+          <button class="copy primary" id="btnCopy" @click="copySnippet">复制脚本</button>
+        </div>
+      </details>
+
+      <div class="import-row">
+        <button class="primary" id="btnPick" @click="pickFile">选择 JSON 文件</button>
+        <button class="ghost" id="btnRefreshCand" @click="refreshCandidates">刷新下载目录</button>
+        <span class="hint">也可以把 JSON 直接拖到窗口里</span>
+        <input type="file" id="fileInput" accept=".json,application/json" hidden @change="onFile">
+      </div>
+      <div class="cands" id="cands">
+        <div v-if="!state.candidates.length" class="hint">下载目录里还没发现 JSON 文件。</div>
+        <div class="cand" v-for="c in state.candidates" :key="c.path">
+          <span class="nm">{{ c.name }}</span>
+          <span class="mt">{{ mb(c.size) }} · {{ c.modified }}</span>
+          <span style="margin-left:auto"></span>
+          <button class="primary" @click="importPath(c.path, c.name)">导入</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="navbar">
+    <div class="seg" id="tabs">
+      <button class="tab" :class="{ on: state.view === 'posts' }" @click="setView('posts')">帖子</button>
+      <button class="tab" :class="{ on: state.view === 'authors' }" @click="setView('authors')">作者</button>
+    </div>
+    <span class="hint" id="tabHint">{{ tabHint }}</span>
+    <div class="search">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+      <input id="q" :value="state.q" placeholder="搜索正文 / 作者 / @handle" @input="onSearch($event.target.value)">
+    </div>
+  </div>
+
+  <div id="viewPosts" v-if="state.view === 'posts'">
+    <div class="toolbar">
+      <div class="chips" id="authorFilter">
+        <button class="chip on" v-if="state.author" @click="state.author = null">@{{ state.author }}{{ authorName ? ' · ' + authorName : '' }} ✕</button>
+      </div>
+      <div class="chips" id="chips">
+        <button v-for="f in filters" :key="f.k" class="chip" :class="{ on: state.filter === f.k }" @click="state.filter = f.k">{{ f.t }}</button>
+      </div>
+      <select id="sort" v-model="state.sort">
+        <option value="date_desc">最新在前</option>
+        <option value="date_asc">最早在前</option>
+        <option value="fav_desc">点赞最多</option>
+        <option value="size_desc">文件最大</option>
+      </select>
+      <span class="grow"></span>
+      <button id="btnImport" @click="pickFile">导入 JSON</button>
+      <button id="btnGuide" @click="toggleGuide">抓取指引</button>
+      <button id="btnSelectAll" @click="selectAll">全选</button>
+      <button class="primary" id="btnDownload" :disabled="!state.selected.length" @click="downloadSelected">下载所选</button>
+      <button class="danger" id="btnDelete" :disabled="!state.selected.length" @click="deleteSelected">删除</button>
+    </div>
+
+    <div id="stats" class="statsline" v-if="total">
+      <span>当前筛选 <b>{{ list.length }}</b> / {{ total }}</span><i class="dot"></i>
+      <span>已存档 <b>{{ archived }}</b></span><i class="dot"></i>
+      <span>本地 <b>{{ mb(size) }}</b></span>
+      <template v-if="state.selected.length"><i class="dot"></i><span>已选 <b>{{ state.selected.length }}</b></span></template>
+    </div>
+    <div class="grid" id="grid">
+      <post-card v-for="(p, i) in list" :key="p.id" :p="p" :i="i" :job="state.jobs[p.id]" :checked="state.selected.includes(p.id)" @open="openModal" @toggle="toggleSel"></post-card>
+    </div>
+    <div class="empty" id="empty" v-if="!total">还没有导入任何帖子<br>按上面的步骤抓取，或把 JSON 拖进窗口</div>
+  </div>
+
+  <div id="viewAuthors" v-if="state.view === 'authors'">
+    <div id="authorGrid" class="authors">
+      <div class="author" v-for="a in authors" :key="a.sn">
+        <div class="row1">
+          <div class="avatar">{{ initial(a) }}</div>
+          <div class="nm"><b>{{ a.name }}</b><span>@{{ a.sn }}</span></div>
+        </div>
+        <div class="astats">
+          <span><b>{{ a.count }}</b> 条</span>
+          <span><b>{{ a.saved }}</b> 存档</span>
+          <span><b>{{ a.media }}</b> 媒体</span>
+          <span>{{ a.bytes ? mb(a.bytes) : '—' }}</span>
+        </div>
+        <div class="afoot">
+          <button :class="pending(a) ? 'primary' : 'ghost'" :disabled="!pending(a)" @click="downloadAuthor(a.sn)">下载未存档{{ pending(a) ? ' (' + pending(a) + ')' : '' }}</button>
+          <button class="grow" @click="viewAuthor(a.sn)">查看帖子</button>
+          <button class="ghost" @click="revealAuthor(a.sn)">目录</button>
+        </div>
+      </div>
+    </div>
+    <div class="empty" id="aempty" v-if="!authors.length">没有匹配的作者</div>
+  </div>
+</main>
+
+<div class="bar" id="bar" :class="{ show: state.barShow }">
+  <span class="lbl" id="barLbl">{{ state.barLabel }}</span>
+  <div class="track"><div class="fill" id="barFill" :style="{ width: state.barPct + '%' }"></div></div>
+  <button id="btnStop" @click="stopAll">停止</button>
+  <button class="ghost" id="btnHideBar" @click="state.barHide = true">收起</button>
+</div>
+
+<div class="modal" id="modal" :class="{ show: state.modalOpen }" @click.self="state.modalOpen = false">
+  <div class="sheet" v-if="modalPost">
+    <div class="head">
+      <b id="mTitle">{{ modalPost.name }}</b>
+      <span class="hint" id="mSub">@{{ modalPost.sn }} · {{ modalPost.date }} · {{ modalPost.id }}</span>
+      <div class="spacer"></div>
+      <button id="mClose" @click="state.modalOpen = false">关闭</button>
+    </div>
+    <div class="content">
+      <div class="media" id="mMedia">
+        <template v-for="(m, i) in modalMedia" :key="i">
+          <div v-if="m.type === 'pending'" class="mprev">
+            <img :src="m.src" alt="" @error="$event.target.parentNode.classList.add('bad')">
+            <div class="mhint">{{ m.label }}</div>
+          </div>
+          <video v-else-if="m.type === 'video'" :src="m.src" :poster="m.poster" controls preload="metadata"></video>
+          <img v-else :src="m.src" loading="lazy" alt="">
+        </template>
+        <div class="hint" v-if="!modalMedia.length">这条帖子没有媒体</div>
+      </div>
+      <div class="side">
+        <div class="full" id="mText">{{ modalPost.text || '（无文字）' }}</div>
+        <div class="stats" id="mStats">
+          <span>点赞 {{ knum(modalPost.fav) }}</span>
+          <span>转发 {{ knum(modalPost.rt) }}</span>
+          <span>回复 {{ knum(modalPost.reply) }}</span>
+          <span>浏览 {{ knum(modalPost.views) }}</span>
+          <span>媒体 {{ modalPost.media.length }}</span>
+          <span>大小 {{ modalPost.bytes ? mb(modalPost.bytes) : '—' }}</span>
+          <span>{{ modalStatus.t }}</span>
+        </div>
+        <div class="why" id="mWhy" v-if="modalStatus.why">上次下载没能完成：{{ modalStatus.why }}</div>
+        <div class="actions" id="mActions">
+          <button class="primary" @click="modalAction('dl')">下载最高画质</button>
+          <button v-if="modalPost.media.some((m) => m.kind !== 'photo')" @click="modalAction('frame')">用视频截帧</button>
+          <button @click="modalAction('open')">打开文件夹</button>
+          <button @click="modalAction('url')">打开原帖</button>
+          <button class="danger" @click="modalAction('del')">删除本地文件</button>
+          <button class="ghost" @click="modalAction('forget')">从库中移除</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" :class="{ show: state.toastShow }">{{ state.toastText }}</div>
+</template>
+
+<template id="post-card-tpl">
+
+  <article class="post" :data-id="p.id">
+    <div class="sel"><input type="checkbox" :checked="checked" @change="$emit('toggle', p.id, $event.target.checked)"></div>
+    <div class="thumb" @click="$emit('open', p.id)">
+      <span class="idx">№ {{ pad3(i + 1) }}</span>
+      <div class="ph" :class="{ play: hasVideo }" v-html="hasVideo ? ICON_VIDEO : ICON_PHOTO"></div>
+      <img v-if="src" loading="lazy" :src="src" alt="" @error="onImgError">
+      <span class="badge" v-if="p.media.length">{{ p.media.length }} PCS // {{ kinds ? 'VID ' + kinds : 'IMG' }}</span>
+    </div>
+    <div class="body">
+      <div class="who"><b>{{ p.name }}</b><span class="at">@{{ p.sn }}</span><span class="dt">{{ p.date }}</span></div>
+      <div class="txt" @click="$emit('open', p.id)">{{ p.text || '（无文字）' }}</div>
+      <div class="foot">
+        <span class="tag" :class="st.c" :title="st.why || undefined"><i></i>{{ st.t }}</span>
+        <span>♥ {{ knum(p.fav) }}</span>
+        <span class="sz">{{ p.bytes ? mb(p.bytes) : '' }}</span>
+      </div>
+    </div>
+  </article>
+</template>
+</template>
+
+<div id="app"></div>
+
+<!-- 备用的控制台脚本，当纯文本存着，避免被 Vue 当模板解析 -->
+<script type="text/plain" id="snippet-src">(async()=>{try{
 const H={authorization:'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA',
  'x-csrf-token':(document.cookie.match(/(?:^|;\s*)ct0=([^;]+)/)||[])[1],
  'x-twitter-auth-type':'OAuth2Session','x-twitter-active-user':'yes'};
-const find=()=&gt;[...new Set(window.__seen||[])].find(u=&gt;/\/Likes\?/.test(u));
+const find=()=>[...new Set(window.__seen||[])].find(u=>/\/Likes\?/.test(u));
 if(!find()){
  window.__seen=window.__seen||[];
- new PerformanceObserver(l=&gt;{for(const e of l.getEntries())if(e.name.includes('/i/api/'))window.__seen.push(e.name)})
+ new PerformanceObserver(l=>{for(const e of l.getEntries())if(e.name.includes('/i/api/'))window.__seen.push(e.name)})
    .observe({type:'resource',buffered:true});
  console.log('请点上面「书签」再点回「喜欢」…');
  const t0=Date.now();
- while(Date.now()-t0&lt;90000&amp;&amp;!find())await new Promise(r=&gt;setTimeout(r,1000));
+ while(Date.now()-t0<90000&&!find())await new Promise(r=>setTimeout(r,1000));
 }
 const hit=find(); if(!hit){console.log('没抓到点赞请求，刷新页面后重试');return}
 const base=new URL(hit);
 const vars=JSON.parse(base.searchParams.get('variables')),feats=base.searchParams.get('features');
 let cur=null,out=[],p=0;
-while(p&lt;300){
+while(p<300){
  const v=Object.assign({},vars);delete v.cursor;if(cur)v.cursor=cur;
- const r=await fetch(base.pathname+'?variables='+encodeURIComponent(JSON.stringify(v))+'&amp;features='+encodeURIComponent(feats),{headers:H,credentials:'include'});
+ const r=await fetch(base.pathname+'?variables='+encodeURIComponent(JSON.stringify(v))+'&features='+encodeURIComponent(feats),{headers:H,credentials:'include'});
  if(!r.ok){console.log('HTTP',r.status);break}
  const j=await r.json();
  const tl=(((j.data||{}).user||{}).result||{}).timeline||{};
- const inst=(tl.timeline&amp;&amp;tl.timeline.instructions)||[];
+ const inst=(tl.timeline&&tl.timeline.instructions)||[];
  let add=0,bot=null;
  for(const it of inst)for(const e of (it.entries||[])){const c=e.content||{};
-  const t=c.itemContent&amp;&amp;c.itemContent.tweet_results&amp;&amp;c.itemContent.tweet_results.result;
-  if(t&amp;&amp;t.rest_id){out.push(t);add++}
+  const t=c.itemContent&&c.itemContent.tweet_results&&c.itemContent.tweet_results.result;
+  if(t&&t.rest_id){out.push(t);add++}
   if(c.cursorType==='Bottom')bot=c.value}
  p++;console.log('第'+p+'页 +'+add+' 累计'+out.length);
  if(!add||!bot)break;cur=bot;
@@ -643,593 +825,9 @@ const a=document.createElement('a');
 a.href=URL.createObjectURL(new Blob([JSON.stringify(out)],{type:'application/json'}));
 a.download='x_likes_full.json';a.click();
 console.log('完成，共'+out.length+'条，已存到下载目录');
-}catch(e){console.log('ERR '+e.message)}})()</pre>
-          <button class="copy primary" id="btnCopy">复制脚本</button>
-        </div>
-      </details>
+}catch(e){console.log('ERR '+e.message)}})()</script>
 
-      <div class="import-row">
-        <button class="primary" id="btnPick">选择 JSON 文件</button>
-        <button class="ghost" id="btnRefreshCand">刷新下载目录</button>
-        <span class="hint">也可以把 JSON 直接拖到窗口里</span>
-        <input type="file" id="fileInput" accept=".json,application/json" hidden>
-      </div>
-      <div class="cands" id="cands"></div>
-    </div>
-  </section>
-
-  <div class="navbar">
-    <div class="seg" id="tabs">
-      <button class="tab on" data-view="posts">帖子</button>
-      <button class="tab" data-view="authors">作者</button>
-    </div>
-    <span class="hint" id="tabHint"></span>
-    <div class="search">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
-      <input id="q" placeholder="搜索正文 / 作者 / @handle">
-    </div>
-  </div>
-
-  <div id="viewPosts">
-    <div class="toolbar">
-      <div class="chips" id="authorFilter"></div>
-      <div class="chips" id="chips">
-        <button class="chip on" data-f="all">全部</button>
-        <button class="chip" data-f="archived">已存档</button>
-        <button class="chip" data-f="pending">未下载</button>
-        <button class="chip" data-f="video">有视频</button>
-        <button class="chip" data-f="photo">有图片</button>
-      </div>
-      <select id="sort">
-        <option value="date_desc">最新在前</option>
-        <option value="date_asc">最早在前</option>
-        <option value="fav_desc">点赞最多</option>
-        <option value="size_desc">文件最大</option>
-      </select>
-      <span class="grow"></span>
-      <button id="btnImport">导入 JSON</button>
-      <button id="btnGuide">抓取指引</button>
-      <button id="btnSelectAll">全选</button>
-      <button class="primary" id="btnDownload">下载所选</button>
-      <button class="danger" id="btnDelete">删除</button>
-    </div>
-
-    <div id="stats" class="statsline"></div>
-    <div class="grid" id="grid"></div>
-    <div class="empty" id="empty" style="display:none">还没有导入任何帖子<br>按上面的步骤抓取，或把 JSON 拖进窗口</div>
-  </div>
-
-  <div id="viewAuthors" style="display:none">
-    <div id="authorGrid" class="authors"></div>
-    <div class="empty" id="aempty" style="display:none">没有匹配的作者</div>
-  </div>
-</main>
-
-<div class="bar" id="bar">
-  <span class="lbl" id="barLbl">准备中…</span>
-  <div class="track"><div class="fill" id="barFill"></div></div>
-  <button class="ghost" id="btnHideBar">收起</button>
-</div>
-
-<div class="modal" id="modal">
-  <div class="sheet">
-    <div class="head">
-      <b id="mTitle">帖子</b>
-      <span class="hint" id="mSub"></span>
-      <div class="spacer"></div>
-      <button id="mClose">关闭</button>
-    </div>
-    <div class="content">
-      <div class="media" id="mMedia"></div>
-      <div class="side">
-        <div class="full" id="mText"></div>
-        <div class="stats" id="mStats"></div>
-        <div class="actions" id="mActions"></div>
-      </div>
-    </div>
-  </div>
-</div>
-
-<div class="toast" id="toast"></div>
-
-<script>
-const SNIPPET = document.getElementById('snippet').textContent;
-const S = { posts: [], jobs: {}, filter: 'all', q: '', sort: 'date_desc', selected: new Set(), root: '', downloads: '', modalId: null, prevJobs: {}, guideOpen: true, view: 'posts', author: null };
-
-const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const mb = (b) => (b / 1048576).toFixed(b > 10485760 ? 0 : 1) + ' MB';
-const knum = (n) => (n >= 10000 ? (n / 1000).toFixed(1) + 'K' : n >= 1000 ? (n / 1000).toFixed(1) + 'K' : String(n));
-const pad3 = (n) => String(n).padStart(3, '0');
-
-function toast(msg) {
-  const t = $('toast'); t.textContent = msg; t.classList.add('show');
-  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2600);
-}
-
-async function api(path, body) {
-  const opt = body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
-  const r = await fetch(path, opt);
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-  return j;
-}
-
-function statusOf(p) {
-  const j = S.jobs[p.id];
-  if (j && (j.status === 'queued' || j.status === 'running')) return { t: '下载中', c: 'run' };
-  if (j && j.status === 'error') return { t: '失败', c: 'err' };
-  if (p.media.length && p.dl >= p.media.length) return { t: '已存档', c: 'ok' };
-  if (p.dl > 0) return { t: '部分 ' + p.dl + '/' + p.media.length, c: 'part' };
-  return { t: p.media.length ? '未下载' : '无媒体', c: '' };
-}
-
-function filtered() {
-  let list = S.posts.slice();
-  if (S.author) list = list.filter((p) => p.sn === S.author);
-  const q = S.q.trim().toLowerCase();
-  if (q) list = list.filter((p) => (p.text + ' ' + p.name + ' ' + p.sn).toLowerCase().includes(q));
-  if (S.filter === 'archived') list = list.filter((p) => p.media.length && p.dl >= p.media.length);
-  if (S.filter === 'pending') list = list.filter((p) => p.dl < p.media.length);
-  if (S.filter === 'video') list = list.filter((p) => p.media.some((m) => m.kind !== 'photo'));
-  if (S.filter === 'photo') list = list.filter((p) => p.media.some((m) => m.kind === 'photo'));
-  const sorters = {
-    date_desc: (a, b) => (b.iso || '').localeCompare(a.iso || ''),
-    date_asc: (a, b) => (a.iso || '').localeCompare(b.iso || ''),
-    fav_desc: (a, b) => b.fav - a.fav,
-    size_desc: (a, b) => b.bytes - a.bytes,
-  };
-  list.sort(sorters[S.sort] || sorters.date_desc);
-  return list;
-}
-
-function fileUrl(f) {
-  return '/files/' + encodeURI(f).replace(/#/g, '%23');
-}
-
-// 预览图：已下载的图片 > 已存的视频封面 > 后端按需下载（/api/thumb）
-function previewSrc(p) {
-  const files = p.files || [];
-  for (let i = 0; i < p.media.length; i++) {
-    if (i < p.dl && files[i] && !files[i].endsWith('.mp4')) return fileUrl(files[i]);
-  }
-  const t = (p.thumbs || []).find(Boolean);
-  if (t) return fileUrl(t);
-  if (p.media.length) return `/api/thumb/${p.id}/0`;
-  return '';
-}
-
-function card(p, i) {
-  const st = statusOf(p);
-  const src = previewSrc(p);
-  const hasVideo = p.media.some((m) => m.kind !== 'photo');
-  const icon = hasVideo
-    ? `<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M9 7.5v9l7.5-4.5z"/></svg>`
-    : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 14l4.5-4.5 4 4L15 10l6 4"/></svg>`;
-  const thumb = `<div class="ph${hasVideo ? ' play' : ''}">${icon}</div>` +
-    (src
-      ? `<img loading="lazy" src="${src}" alt=""
-           onerror="if(this.dataset.fb){this.style.display='none'}else{this.dataset.fb=1;this.src='/api/thumb/${p.id}/0?frame=1'}">`
-      : '');
-  const kinds = p.media.filter((m) => m.kind !== 'photo').length;
-  const badge = p.media.length
-    ? `<span class="badge">${p.media.length} PCS // ${kinds ? 'VID ' + kinds : 'IMG'}</span>`
-    : '';
-  const sel = S.selected.has(p.id) ? 'checked' : '';
-  return `<article class="post" data-id="${p.id}">
-    <div class="sel"><input type="checkbox" data-sel="${p.id}" ${sel}></div>
-    <div class="thumb" data-open="${p.id}">
-      <span class="idx">№ ${pad3(i + 1)}</span>
-      ${thumb}${badge}
-    </div>
-    <div class="body">
-      <div class="who"><b>${esc(p.name)}</b><span class="at">@${esc(p.sn)}</span><span class="dt">${esc(p.date)}</span></div>
-      <div class="txt" data-open="${p.id}">${esc(p.text || '（无文字）')}</div>
-      <div class="foot">
-        <span class="tag ${st.c}"><i></i>${st.t}</span>
-        <span>♥ ${knum(p.fav)}</span>
-        <span class="sz">${p.bytes ? mb(p.bytes) : ''}</span>
-      </div>
-    </div>
-  </article>`;
-}
-
-function authors() {
-  const map = new Map();
-  for (const p of S.posts) {
-    let a = map.get(p.sn);
-    if (!a) { a = { sn: p.sn, name: p.name, count: 0, saved: 0, media: 0, bytes: 0 }; map.set(p.sn, a); }
-    a.count++;
-    if (p.name && p.name.length > a.name.length) a.name = p.name;
-    if (p.media.length && p.dl >= p.media.length) a.saved++;
-    a.media += p.media.length;
-    a.bytes += p.bytes;
-  }
-  let list = [...map.values()];
-  const q = S.q.trim().toLowerCase();
-  if (q) list = list.filter((a) => (a.name + ' ' + a.sn).toLowerCase().includes(q));
-  list.sort((x, y) => y.count - x.count || x.sn.localeCompare(y.sn));
-  return list;
-}
-
-function authorCard(a) {
-  const initial = (a.name || a.sn).trim().charAt(0).toUpperCase();
-  const pending = a.count - a.saved;
-  return `<div class="author">
-    <div class="row1">
-      <div class="avatar">${esc(initial)}</div>
-      <div class="nm"><b>${esc(a.name)}</b><span>@${esc(a.sn)}</span></div>
-    </div>
-    <div class="astats">
-      <span><b>${a.count}</b> 条</span>
-      <span><b>${a.saved}</b> 存档</span>
-      <span><b>${a.media}</b> 媒体</span>
-      <span>${a.bytes ? mb(a.bytes) : '—'}</span>
-    </div>
-    <div class="afoot">
-      <button class="${pending ? 'primary' : 'ghost'}" data-adl="${esc(a.sn)}" ${pending ? '' : 'disabled'}>下载未存档 ${pending ? '(' + pending + ')' : ''}</button>
-      <button class="grow" data-aview="${esc(a.sn)}">查看帖子</button>
-      <button class="ghost" data-aopen="${esc(a.sn)}">目录</button>
-    </div>
-  </div>`;
-}
-
-function renderAuthors() {
-  const list = authors();
-  $('authorGrid').innerHTML = list.map(authorCard).join('');
-  $('aempty').style.display = list.length ? 'none' : 'block';
-  $('tabHint').textContent = `${list.length} 位作者 · 库内 ${S.posts.length} 条`;
-}
-
-function renderAll() {
-  const isPosts = S.view === 'posts';
-  $('viewPosts').style.display = isPosts ? 'block' : 'none';
-  $('viewAuthors').style.display = isPosts ? 'none' : 'block';
-  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.view === S.view));
-  if (isPosts) {
-    $('tabHint').textContent = '';
-    render();
-  } else {
-    renderAuthors();
-  }
-}
-
-function renderAuthorFilter() {
-  const box = $('authorFilter');
-  if (!S.author) { box.innerHTML = ''; return; }
-  const p = S.posts.find((x) => x.sn === S.author);
-  box.innerHTML = `<button class="chip on" id="clearAuthor">@${esc(S.author)}${p ? ' · ' + esc(p.name) : ''} ✕</button>`;
-  $('clearAuthor').onclick = () => { S.author = null; render(); };
-}
-
-async function downloadAuthor(sn) {
-  const ids = S.posts
-    .filter((p) => p.sn === sn && p.media.length && p.dl < p.media.length)
-    .map((p) => p.id);
-  if (!ids.length) return toast('该作者没有待下载的媒体');
-  try {
-    await api('/api/download', { ids });
-    toast(`已加入队列：${ids.length} 条（@${sn}）`);
-    $('bar').classList.add('show');
-    $('barLbl').textContent = '准备中…';
-  } catch (e) { toast('失败：' + e.message); }
-}
-
-function openAuthorDir(sn) {
-  const p = S.posts.find((x) => x.sn === sn);
-  if (!p) return;
-  api('/api/reveal', { ids: [p.id] }).catch((e) => toast(e.message));
-}
-
-function render() {
-  renderAuthorFilter();
-  const list = filtered();
-  $('grid').innerHTML = list.map((p, i) => card(p, i)).join('');
-  $('empty').style.display = S.posts.length ? 'none' : 'block';
-  $('guide').style.display = S.guideOpen ? 'block' : 'none';
-  const total = S.posts.length;
-  const archived = S.posts.filter((p) => p.media.length && p.dl >= p.media.length).length;
-  const mediaCount = S.posts.reduce((a, p) => a + p.media.length, 0);
-  const size = S.posts.reduce((a, p) => a + p.bytes, 0);
-  $('mTotal').textContent = total;
-  $('mArch').textContent = archived;
-  $('mMediaCnt').textContent = mediaCount;
-  $('mSize').innerHTML = (size / 1048576).toFixed(0) + '<small>MB</small>';
-  $('mb1').style.width = total ? '100%' : '0';
-  $('mb2').style.width = total ? (archived / total * 100).toFixed(1) + '%' : '0';
-  $('mb3').style.width = total ? Math.min(100, mediaCount / Math.max(total, 1) * 20) + '%' : '0';
-  $('mb4').style.width = total ? '100%' : '0';
-  $('stats').innerHTML = total
-    ? `<span>当前筛选 <b>${list.length}</b> / ${total}</span><i class="dot"></i>
-       <span>已存档 <b>${archived}</b></span><i class="dot"></i>
-       <span>本地 <b>${mb(size)}</b></span>
-       ${S.selected.size ? `<i class="dot"></i><span>已选 <b>${S.selected.size}</b></span>` : ''}`
-    : '';
-  $('btnDownload').disabled = !S.selected.size;
-  $('btnDelete').disabled = !S.selected.size;
-  document.querySelectorAll('[data-sel]').forEach((el) => {
-    el.onchange = (e) => {
-      const id = e.target.dataset.sel;
-      if (e.target.checked) S.selected.add(id); else S.selected.delete(id);
-      render();
-    };
-  });
-  document.querySelectorAll('[data-open]').forEach((el) => {
-    el.onclick = (e) => { e.stopPropagation(); openModal(el.dataset.open); };
-  });
-}
-
-async function load(keepScroll = true) {
-  const y = window.scrollY;
-  const st = await api('/api/state');
-  S.posts = st.posts; S.root = st.root; S.downloads = st.downloads;
-  S.jobs = {}; (st.jobs || []).forEach((j) => S.jobs[j.post_id] = j);
-  S.posts.forEach((p) => { if (!p.media.length) S.selected.delete(p.id); });
-  if (S.posts.length && S.guideOpen && !S.guideTouched) { S.guideOpen = false; }
-  if (S.author && !S.posts.some((p) => p.sn === S.author)) S.author = null;
-  $('rootPath').textContent = st.root;
-  $('rootPath').title = st.root;
-  renderAll();
-  if (keepScroll) window.scrollTo(0, y);
-}
-
-async function poll() {
-  try {
-    const r = await api('/api/progress');
-    let changed = false;
-    (r.jobs || []).forEach((j) => {
-      const prev = S.prevJobs[j.post_id];
-      if (!prev || prev.status !== j.status) changed = true;
-      S.jobs[j.post_id] = j;
-    });
-    S.prevJobs = {};
-    (r.jobs || []).forEach((j) => S.prevJobs[j.post_id] = { status: j.status });
-    const active = (r.jobs || []).filter((j) => j.status === 'running' || j.status === 'queued');
-    if (active.length) {
-      const done = active.reduce((a, j) => a + j.done, 0);
-      const total = active.reduce((a, j) => a + j.total, 0);
-      const bytes = active.reduce((a, j) => a + j.bytes, 0);
-      $('bar').classList.add('show');
-      $('barLbl').textContent = `下载中 ${done}/${total} · ${mb(bytes)}`;
-      $('barFill').style.width = total ? Math.min(100, (done / total) * 100) + '%' : '0%';
-      if (changed) render();
-    } else {
-      if ($('bar').classList.contains('show') && !$('bar').dataset.sticky) {
-        $('barFill').style.width = '100%';
-        setTimeout(() => $('bar').classList.remove('show'), 700);
-      }
-      if (changed) { await load(); }
-    }
-  } catch (e) { /* 忽略轮询错误 */ }
-  setTimeout(poll, 900);
-}
-
-function openModal(id) {
-  const p = S.posts.find((x) => x.id === id);
-  if (!p) return;
-  S.modalId = id;
-  $('mTitle').textContent = p.name;
-  $('mSub').textContent = '@' + p.sn + ' · ' + p.date + ' · ' + p.id;
-  $('mText').textContent = p.text || '（无文字）';
-  const st = statusOf(p);
-  $('mStats').innerHTML = `<span>点赞 ${knum(p.fav)}</span><span>转发 ${knum(p.rt)}</span>
-    <span>回复 ${knum(p.reply)}</span><span>浏览 ${knum(p.views)}</span>
-    <span>媒体 ${p.media.length}</span><span>大小 ${p.bytes ? mb(p.bytes) : '—'}</span>
-    <span>${st.t}</span>`;
-  const media = p.files.map((f, i) => {
-    if (p.dl <= i) {
-      const m = p.media[i];
-      const t = (p.thumbs || [])[i];
-      const src = t ? fileUrl(t) : `/api/thumb/${p.id}/${i}`;
-      return `<div class="mprev">
-        <img src="${src}" alt="" onerror="this.parentNode.classList.add('bad')">
-        <div class="mhint">媒体 ${i + 1} · 尚未下载 · ${m.kind === 'photo' ? '图片' : '视频'} ${m.w}×${m.h}</div>
-      </div>`;
-    }
-    const src = fileUrl(f);
-    if (f.endsWith('.mp4')) {
-      const t = (p.thumbs || [])[i];
-      const poster = t ? ` poster="/files/${encodeURI(t).replace(/#/g, '%23')}"` : '';
-      return `<video src="${src}"${poster} controls preload="metadata"></video>`;
-    }
-    return `<img src="${src}" loading="lazy" alt="">`;
-  }).join('');
-  $('mMedia').innerHTML = media || '<div class="hint">这条帖子没有媒体</div>';
-  $('mActions').innerHTML = `
-    <button class="primary" data-act="dl">下载最高画质</button>
-    ${p.media.some((m) => m.kind !== 'photo') ? '<button data-act="frame">用视频截帧</button>' : ''}
-    <button data-act="open">打开文件夹</button>
-    <button data-act="url">打开原帖</button>
-    <button class="danger" data-act="del">删除本地文件</button>
-    <button class="ghost" data-act="forget">从库中移除</button>`;
-  $('mActions').querySelectorAll('[data-act]').forEach((b) => {
-    b.onclick = () => modalAction(b.dataset.act, p);
-  });
-  $('modal').classList.add('show');
-}
-
-async function modalAction(act, p) {
-  try {
-    if (act === 'dl') { await api('/api/download', { ids: [p.id] }); toast('已加入下载队列'); }
-    if (act === 'open') { await api('/api/reveal', { ids: [p.id] }); }
-    if (act === 'url') { window.open('https://x.com/' + p.sn + '/status/' + p.id, '_blank'); }
-    if (act === 'frame') {
-      const idx = p.media.map((m, i) => (m.kind !== 'photo' ? i : -1)).filter((i) => i >= 0);
-      toast('正在从视频截帧…');
-      let bad = 0;
-      for (const i of idx) {
-        const r = await fetch(`/api/thumb/${p.id}/${i}?force=1&frame=1`);
-        if (!r.ok) bad++;
-      }
-      await load();
-      openModal(p.id);
-      toast(bad ? `${idx.length - bad} 张已更新，${bad} 张失败（可能需要 ffmpeg 或视频已失效）` : '预览图已更新');
-    }
-    if (act === 'del') {
-      if (!confirm('删除这条帖子的本地文件（md + 媒体）？原帖不受影响。')) return;
-      await api('/api/delete', { ids: [p.id] }); toast('已删除本地文件'); $('modal').classList.remove('show'); await load();
-    }
-    if (act === 'forget') {
-      if (!confirm('从库里移除这条记录？本地文件不会自动删除。')) return;
-      await api('/api/forget', { ids: [p.id] }); toast('已移除'); $('modal').classList.remove('show'); await load();
-    }
-  } catch (e) { toast('失败：' + e.message); }
-}
-
-async function doImport(payload, label) {
-  try {
-    const r = await api('/api/import', payload);
-    toast(`${label}：解析 ${r.parsed} 条，新增 ${r.added} 条`);
-    await load();
-    await refreshCandidates();
-  } catch (e) { toast('导入失败：' + e.message); }
-}
-
-async function refreshCandidates() {
-  try {
-    const list = await api('/api/candidates');
-    const box = $('cands');
-    if (!list.length) { box.innerHTML = '<div class="hint">下载目录里还没发现 JSON 文件。</div>'; return; }
-    box.innerHTML = list.slice(0, 8).map((c) => `<div class="cand">
-      <span class="nm">${esc(c.name)}</span>
-      <span class="mt">${mb(c.size)} · ${esc(c.modified)}</span>
-      <span style="margin-left:auto"></span>
-      <button class="primary" data-path="${esc(c.path)}">导入</button>
-    </div>`).join('');
-    box.querySelectorAll('[data-path]').forEach((b) => {
-      b.onclick = () => doImport({ path: b.dataset.path }, b.closest('.cand').querySelector('.nm').textContent);
-    });
-  } catch (e) { /* ignore */ }
-}
-
-function readFile(file) {
-  const r = new FileReader();
-  r.onload = () => doImport({ text: String(r.result) }, file.name);
-  r.readAsText(file);
-}
-
-$('btnCopy').onclick = async () => {
-  try { await navigator.clipboard.writeText(SNIPPET); toast('脚本已复制，去 Console 粘贴'); }
-  catch (e) { toast('复制失败，请手动选中代码复制'); }
-};
-$('btnPick').onclick = () => $('fileInput').click();
-$('btnImport').onclick = () => $('fileInput').click();
-$('btnGuide').onclick = () => {
-  S.guideTouched = true;
-  S.guideOpen = !S.guideOpen;
-  render();
-  if (S.guideOpen) $('guide').scrollIntoView({ behavior: 'smooth', block: 'start' });
-};
-$('fileInput').onchange = (e) => { if (e.target.files[0]) readFile(e.target.files[0]); e.target.value = ''; };
-$('btnRefreshCand').onclick = refreshCandidates;
-
-$('btnSync').onclick = async () => {
-  const text = $('curlBox').value.trim();
-  if (!text) return toast('先粘贴 Copy as cURL 的内容');
-  $('syncMsg').textContent = '连接接口…';
-  $('btnSync').disabled = true;
-  try {
-    await api('/api/sync', { text });
-    pollSync();
-  } catch (e) {
-    $('syncMsg').textContent = '失败：' + e.message;
-    $('btnSync').disabled = false;
-  }
-};
-
-async function pollSync() {
-  let s;
-  try { s = await api('/api/sync-status'); }
-  catch (e) { setTimeout(pollSync, 1200); return; }
-  if (s.error) {
-    $('syncMsg').textContent = '失败：' + s.error;
-    $('btnSync').disabled = false;
-    return;
-  }
-  $('syncMsg').textContent = s.msg || '';
-  if (s.running) { setTimeout(pollSync, 800); return; }
-  if (s.done) {
-    $('curlBox').value = '';
-    $('btnSync').disabled = false;
-    await load();
-    await refreshCandidates();
-    setTimeout(() => { $('syncMsg').textContent = ''; }, 6000);
-  } else {
-    $('btnSync').disabled = false;
-  }
-}
-$('q').oninput = (e) => { S.q = e.target.value; renderAll(); };
-$('tabs').onclick = (e) => {
-  const b = e.target.closest('.tab');
-  if (!b || b.dataset.view === S.view) return;
-  S.view = b.dataset.view;
-  renderAll();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
-};
-$('authorGrid').onclick = (e) => {
-  const b = e.target.closest('button');
-  if (!b) return;
-  if (b.dataset.aview) { S.author = b.dataset.aview; S.view = 'posts'; renderAll(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
-  else if (b.dataset.adl) downloadAuthor(b.dataset.adl);
-  else if (b.dataset.aopen) openAuthorDir(b.dataset.aopen);
-};
-$('sort').onchange = (e) => { S.sort = e.target.value; render(); };
-$('chips').onclick = (e) => {
-  const b = e.target.closest('.chip'); if (!b) return;
-  S.filter = b.dataset.f;
-  document.querySelectorAll('#chips .chip').forEach((c) => c.classList.toggle('on', c === b));
-  render();
-};
-$('btnSelectAll').onclick = () => {
-  const list = filtered();
-  const all = list.every((p) => S.selected.has(p.id));
-  list.forEach((p) => all ? S.selected.delete(p.id) : S.selected.add(p.id));
-  render();
-};
-$('btnDownload').onclick = async () => {
-  const ids = [...S.selected].filter((id) => {
-    const p = S.posts.find((x) => x.id === id);
-    return p && p.media.length;
-  });
-  if (!ids.length) return toast('选中的帖子里没有可下载的媒体');
-  try { await api('/api/download', { ids }); toast(`已加入队列：${ids.length} 条`); $('bar').classList.add('show'); $('barLbl').textContent = '准备中…'; }
-  catch (e) { toast('失败：' + e.message); }
-};
-$('btnDelete').onclick = async () => {
-  const ids = [...S.selected];
-  if (!ids.length) return;
-  if (!confirm(`删除 ${ids.length} 条帖子的本地文件（md + 媒体）？`)) return;
-  try { await api('/api/delete', { ids }); S.selected.clear(); toast('已删除'); await load(); }
-  catch (e) { toast('失败：' + e.message); }
-};
-$('btnOpenRoot').onclick = async () => { try { await api('/api/reveal', { ids: [] }); } catch (e) { toast(e.message); } };
-$('btnChangeRoot').onclick = async () => {
-  const path = prompt('新的存档目录（绝对路径）：', S.root);
-  if (!path) return;
-  try { const r = await api('/api/root', { path }); toast('已切换：' + r.root); S.selected.clear(); await load(); }
-  catch (e) { toast('失败：' + e.message); }
-};
-$('btnHideBar').onclick = () => $('bar').classList.remove('show');
-$('mClose').onclick = () => $('modal').classList.remove('show');
-$('modal').onclick = (e) => { if (e.target.id === 'modal') $('modal').classList.remove('show'); };
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('modal').classList.remove('show'); });
-document.addEventListener('dragover', (e) => { e.preventDefault(); });
-document.addEventListener('drop', (e) => {
-  e.preventDefault();
-  const f = e.dataTransfer.files && e.dataTransfer.files[0];
-  if (f) readFile(f);
-});
-
-load().then(() => {
-  const qp = new URLSearchParams(location.search);
-  if (qp.get('guide') === '1') { S.guideOpen = true; S.guideTouched = true; renderAll(); }
-  if (qp.get('view') === 'authors') { S.view = 'authors'; renderAll(); }
-  if (qp.get('author')) { S.author = qp.get('author'); S.view = 'posts'; renderAll(); }
-  const id = qp.get('open');
-  if (id) openModal(id);
-  return refreshCandidates();
-});
-setTimeout(poll, 400);
-</script>
+<script src="/vendor/vue.js"></script>
+<script src="/app.js"></script>
 </body>
 </html>

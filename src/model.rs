@@ -145,8 +145,26 @@ fn media_of(t: &Value) -> Vec<Media> {
     out
 }
 
+/// 目录名只保留 X 实际会用的字符。导入的 JSON 是外部数据，
+/// 不能让 `../` 或 `:` 之类的字符进到文件路径里。
+fn dir_safe(s: &str) -> String {
+    let out: String = s
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    if out.is_empty() {
+        "_".to_string()
+    } else {
+        out
+    }
+}
+
 fn from_tweet(t: &Value) -> Option<Post> {
     let id = t["rest_id"].as_str()?.to_string();
+    // 推文 ID 是纯数字；其它形态一律不收，避免进入文件名
+    if !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
     let (sn, name) = user_of(t);
     let raw_date = str_of(t, &["legacy", "created_at"]).unwrap_or("");
     let (iso, date) = match chrono::DateTime::parse_from_str(raw_date, "%a %b %d %H:%M:%S %z %Y") {
@@ -160,7 +178,7 @@ fn from_tweet(t: &Value) -> Option<Post> {
     };
     Some(Post {
         id,
-        sn,
+        sn: dir_safe(&sn),
         name,
         text: text_of(t),
         iso,
@@ -245,4 +263,87 @@ pub fn parse_text(text: &str) -> Result<Vec<Post>, String> {
         return Err("没有在 JSON 里找到推文，确认导出的是点赞列表原始数据".into());
     }
     Ok(posts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tweet(id: &str, sn: &str) -> Value {
+        json!({
+            "rest_id": id,
+            "legacy": {
+                "full_text": "hello",
+                "created_at": "Mon Nov 02 17:01:26 +0000 2026",
+                "favorite_count": "7",
+                "extended_entities": {"media": [
+                    {"type": "photo", "media_url_https": "https://pbs.twimg.com/media/ABC.jpg", "original_info": {"width": 10, "height": 20}},
+                    {"type": "video", "media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/XYZ.jpg",
+                     "original_info": {"width": 1280, "height": 720},
+                     "video_info": {"variants": [
+                        {"content_type": "application/x-mpegURL", "url": "https://video.twimg.com/a.m3u8"},
+                        {"content_type": "video/mp4", "url": "https://video.twimg.com/low.mp4", "bitrate": 320000},
+                        {"content_type": "video/mp4", "url": "https://video.twimg.com/high.mp4", "bitrate": 2176000}
+                     ]}}
+                ]}
+            },
+            "core": {"user_results": {"result": {"core": {"screen_name": sn, "name": "Name"}}}},
+            "views": {"count": "42"}
+        })
+    }
+
+    fn timeline(entries: Vec<Value>) -> Value {
+        json!({"data": {"user": {"result": {"timeline": {"timeline": {"instructions": [
+            {"type": "TimelineAddEntries", "entries": entries}
+        ]}}}}}})
+    }
+
+    #[test]
+    fn picks_highest_bitrate_mp4_and_orig_photo() {
+        let t = tweet("123", "alice");
+        let p = from_tweet(&t).unwrap();
+        assert_eq!(p.media.len(), 2);
+        assert_eq!(p.media[0].best, "https://pbs.twimg.com/media/ABC.jpg?name=orig");
+        assert_eq!(p.media[0].ext, "jpg");
+        assert_eq!(p.media[1].best, "https://video.twimg.com/high.mp4");
+        assert_eq!(p.media[1].bitrate, 2176000);
+        assert!(p.media[1].thumb.ends_with("XYZ.jpg"));
+        assert_eq!(p.fav, 7);
+        assert_eq!(p.views, 42);
+        assert_eq!(p.iso, "2026-11-02T17:01:26Z");
+    }
+
+    #[test]
+    fn only_timeline_entries_are_liked_posts() {
+        // 第二条只是被引用的推文（不是独立条目），不应被当成点赞收进来
+        let liked = tweet("111", "a");
+        let mut quoting = tweet("222", "b");
+        quoting["quoted_status_result"] = tweet("333", "c");
+        let root = timeline(vec![
+            json!({"content": {"itemContent": {"tweet_results": {"result": liked}}}}),
+            json!({"content": {"itemContent": {"tweet_results": {"result": quoting}}}}),
+        ]);
+        let posts = parse_value(&root);
+        let mut ids: Vec<_> = posts.iter().map(|p| p.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["111", "222"]);
+    }
+
+    #[test]
+    fn rejects_hostile_ids_and_handles() {
+        assert!(from_tweet(&tweet("../etc", "x")).is_none());
+        assert!(from_tweet(&tweet("12/34", "x")).is_none());
+        let p = from_tweet(&tweet("123", "..\\evil:b")).unwrap();
+        assert_eq!(p.sn, "___evil_b");
+        let flat = vec![tweet("1", "a"), tweet("1", "a"), tweet("x", "a")];
+        assert_eq!(parse_value(&Value::Array(flat)).len(), 1);
+    }
+
+    #[test]
+    fn empty_json_is_an_error() {
+        assert!(parse_text("[]").is_err());
+        assert!(parse_text("{}").is_err());
+        assert!(parse_text("nope").unwrap_err().contains("JSON"));
+    }
 }

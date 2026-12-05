@@ -2,7 +2,6 @@ use crate::model::{self, Post};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
-pub const DEFAULT_QID: &str = "ZjyvI1V9gajq5eclHCObzA";
 pub const BEARER: &str = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
 
 #[derive(Default)]
@@ -126,6 +125,10 @@ pub fn parse_input(text: &str, cached: Option<&Spec>) -> Result<Spec, String> {
         let urlpath = &tail[..end];
         if let (Some(vars), Some(feats)) = (query_param(urlpath, "variables"), query_param(urlpath, "features")) {
             let path = urlpath.split('?').next().unwrap_or(urlpath).to_string();
+            // 复制错请求（比如 Bookmarks）时直接说清楚，别抓回一堆不相干的数据
+            if !path.rsplit('/').next().unwrap_or("").starts_with("Likes") {
+                return Err("这段 cURL 不是点赞列表（Likes）的请求，请在 Network 里找 `graphql/…/Likes` 那一条".into());
+            }
             return Ok(Spec {
                 base: "https://x.com".into(),
                 path,
@@ -186,6 +189,99 @@ fn set_vars(raw: &str, cursor: Option<&str>) -> String {
     v.to_string()
 }
 
+/// 单页请求最多尝试几次（限流 / 5xx / 网络错误）
+const MAX_ATTEMPTS: u32 = 3;
+
+/// X 在 429 时用 `x-rate-limit-reset`（Unix 秒）告诉我们什么时候恢复；换算成等待秒数，夹在 2~60 之间。
+fn retry_after(headers: &reqwest::header::HeaderMap) -> u64 {
+    let reset = headers
+        .get("x-rate-limit-reset")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<i64>().ok());
+    let now = chrono::Utc::now().timestamp();
+    reset
+        .map(|t| (t - now).clamp(2, 60) as u64)
+        .unwrap_or(15)
+}
+
+/// 请求一页，失败按类型退避重试。返回解析好的 JSON。
+async fn fetch_page(
+    client: &reqwest::Client,
+    spec: &Spec,
+    url: &str,
+    state: &Arc<Mutex<Sync>>,
+) -> Result<Value, String> {
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let sent = client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(45))
+            .header("authorization", format!("Bearer {}", BEARER))
+            .header("x-csrf-token", &spec.ct0)
+            .header("x-twitter-auth-type", "OAuth2Session")
+            .header("x-twitter-active-user", "yes")
+            .header("referer", "https://x.com/i/history/likes")
+            .header(
+                "cookie",
+                format!("auth_token={}; ct0={}", spec.auth_token, spec.ct0),
+            )
+            .send()
+            .await;
+        let resp = match sent {
+            Ok(r) => r,
+            Err(e) => {
+                if attempt < MAX_ATTEMPTS {
+                    if let Ok(mut s) = state.lock() {
+                        s.msg = format!("网络错误，第 {attempt} 次重试…");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(attempt as u64)).await;
+                    continue;
+                }
+                return Err(format!("请求失败：{}", crate::util::describe(&e)));
+            }
+        };
+
+        let status = resp.status();
+        if status.as_u16() == 429 || status.is_server_error() {
+            let limited = status.as_u16() == 429;
+            // 限流按服务端给的时间等；5xx 一般是抖动，短等即可
+            let wait = if limited { retry_after(resp.headers()) } else { 2 };
+            if attempt < MAX_ATTEMPTS {
+                if let Ok(mut s) = state.lock() {
+                    s.msg = format!(
+                        "{}，{wait} 秒后重试（{attempt}/{})",
+                        if limited { "被限流" } else { "服务端异常" },
+                        MAX_ATTEMPTS - 1
+                    );
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                continue;
+            }
+            return Err(format!(
+                "HTTP {status}，重试 {} 次后仍失败，等几分钟再来",
+                MAX_ATTEMPTS - 1
+            ));
+        }
+
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let hint = match status.as_u16() {
+                401 | 403 => "，令牌已失效或权限不足，重新复制一次",
+                404 => "，queryId 已过期，请重新 Copy as cURL",
+                _ => "",
+            };
+            return Err(format!(
+                "HTTP {}{}：{}",
+                status.as_u16(),
+                hint,
+                body.chars().take(200).collect::<String>()
+            ));
+        }
+        return serde_json::from_str(&body).map_err(|e| format!("响应解析失败：{e}"));
+    }
+}
+
 pub async fn fetch_all(
     client: &reqwest::Client,
     spec: &Spec,
@@ -204,42 +300,7 @@ pub async fn fetch_all(
             pct_encode(&vars),
             pct_encode(&spec.features)
         );
-        let resp = client
-            .get(&url)
-            .timeout(std::time::Duration::from_secs(45))
-            .header("authorization", format!("Bearer {}", BEARER))
-            .header("x-csrf-token", &spec.ct0)
-            .header("x-twitter-auth-type", "OAuth2Session")
-            .header("x-twitter-active-user", "yes")
-            .header("referer", "https://x.com/i/history/likes")
-            .header(
-                "cookie",
-                format!("auth_token={}; ct0={}", spec.auth_token, spec.ct0),
-            )
-            .send()
-            .await
-            .map_err(|e| {
-                let mut msg = format!("请求失败：{e}");
-                let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
-                while let Some(s) = cur {
-                    msg.push_str(&format!(" | {s}"));
-                    cur = std::error::Error::source(s);
-                }
-                msg
-            })?;
-
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            let hint = match status.as_u16() {
-                401 | 403 => "，令牌已失效或权限不足，重新复制一次",
-                404 => "，queryId 已过期，请重新 Copy as cURL",
-                429 => "，请求太频繁，等几分钟再试",
-                _ => "",
-            };
-            return Err(format!("HTTP {}{}：{}", status.as_u16(), hint, body.chars().take(200).collect::<String>()));
-        }
-        let json: Value = serde_json::from_str(&body).map_err(|e| format!("响应解析失败：{e}"))?;
+        let json = fetch_page(client, spec, &url, &state).await?;
         let batch = model::parse_value(&json);
         let mut added = 0;
         for p in batch {
@@ -256,7 +317,8 @@ pub async fn fetch_all(
             s.posts = all.len();
             s.msg = format!("已抓取 {pages} 页 / {} 条", all.len());
         }
-        if added == 0 || cursors.is_empty() {
+        // 没有新帖子、没有下一页、或者游标不再前进（防止服务端返回同一个游标导致死循环）
+        if added == 0 || cursors.is_empty() || Some(&cursors[0]) == cursor.as_ref() {
             break;
         }
         cursor = Some(cursors[0].clone());
@@ -307,6 +369,54 @@ mod tests {
         assert!(out.contains("\"cursor\":\"CUR\""));
         let none = set_vars(r#"{"userId":"1","count":40,"cursor":"X"}"#, None);
         assert!(!none.contains("cursor"));
+    }
+
+    #[test]
+    fn rejects_requests_that_are_not_likes() {
+        let curl = "curl 'https://x.com/i/api/graphql/ABC/Bookmarks?variables=%7B%7D&features=%7B%7D' -H 'cookie: auth_token=a; ct0=b'";
+        let err = parse_input(curl, None).unwrap_err();
+        assert!(err.contains("不是点赞列表"), "{err}");
+    }
+
+    #[test]
+    fn retry_wait_is_clamped() {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert("x-rate-limit-reset", chrono::Utc::now().timestamp().to_string().parse().unwrap());
+        assert_eq!(retry_after(&h), 2, "已经过期也要等一小会儿");
+        h.insert("x-rate-limit-reset", (chrono::Utc::now().timestamp() + 600).to_string().parse().unwrap());
+        assert_eq!(retry_after(&h), 60, "再久也不超过一分钟");
+        assert_eq!(retry_after(&reqwest::header::HeaderMap::new()), 15);
+    }
+
+    #[tokio::test]
+    async fn gives_up_after_repeated_server_errors() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let spec = Spec {
+            base: format!("http://{}", listener.local_addr().unwrap()),
+            path: "/i/api/graphql/X/Likes".into(),
+            variables: "{}".into(),
+            features: "{}".into(),
+            auth_token: "a".into(),
+            ct0: "c".into(),
+        };
+        std::thread::spawn(move || {
+            let mut served = 0;
+            for stream in listener.incoming() {
+                let mut s = stream.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                served += 1;
+                // 第一次 503（马上重试），之后一直 401（不重试）
+                let status = if served == 1 { "503 Service Unavailable" } else { "401 Unauthorized" };
+                let resp = format!("HTTP/1.1 {status}\r\ncontent-length: 2\r\nconnection: close\r\n\r\nno");
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let state = Arc::new(Mutex::new(Sync::default()));
+        let err = fetch_all(&reqwest::Client::new(), &spec, state.clone()).await.unwrap_err();
+        assert!(err.starts_with("HTTP 401"), "{err}");
+        assert!(err.contains("令牌已失效"), "{err}");
     }
 
     fn page(ids: &[&str], cursor: Option<&str>) -> String {

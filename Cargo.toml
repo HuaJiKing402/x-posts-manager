@@ -3,12 +3,35 @@ name = "x-posts-manager"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "xarch"
+path = "src/lib.rs"
+
+[[bin]]
+name = "x-posts-manager"
+path = "src/main.rs"
+
 [dependencies]
 axum = "0.8.9"
 chrono = "0.4.45"
 dirs = "7.0.0"
-reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "stream"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs"] }
+
+# 桌面用系统 TLS（Windows 走 schannel）。
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "stream"] }
+
+# Android 上没有 OpenSSL dev 包，native-tls 会拉起 openssl-sys 直接编不过；
+# 换成 rustls + ring（纯 Rust，交叉编译不需要额外 C 库）。
+# reqwest 这个特性组合不绑定 TLS provider，启动时用 ring 装默认 provider（见 build_client）。
+#
+# 另外 Android 上没有 ffmpeg，抽帧改走系统 MediaMetadataRetriever（JNI）；
+# 桌面端不编译这两个依赖，继续用外部 ffmpeg 进程。
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+jni = { version = "0.21", default-features = false }
