@@ -435,6 +435,7 @@ mod tests {
             views: 0,
             media,
             imported_at: String::new(),
+            gone: false,
         }
     }
 

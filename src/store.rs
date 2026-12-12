@@ -398,6 +398,7 @@ mod tests {
                 })
                 .collect(),
             imported_at: String::new(),
+            gone: false,
         }
     }
 

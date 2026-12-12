@@ -29,6 +29,12 @@ pub struct Post {
     pub media: Vec<Media>,
     #[serde(default)]
     pub imported_at: String,
+    /// 媒体在 X 那边已经没了（下载时服务器回 403）。
+    ///
+    /// 只标记、不删帖：原文和已下载的部分仍然有保留价值，用户也可能想手动核对。
+    /// 旧版索引没有这个字段，`serde(default)` 让它们一律读成 false。
+    #[serde(default)]
+    pub gone: bool,
 }
 
 fn u64_of(v: &Value) -> u64 {
@@ -188,6 +194,7 @@ fn from_tweet(t: &Value) -> Option<Post> {
         reply: u64_of(&t["legacy"]["reply_count"]),
         views: u64_of(&t["views"]["count"]),
         media: media_of(t),
+        gone: false,
         imported_at: String::new(),
     })
 }
@@ -258,6 +265,19 @@ pub fn parse_value(root: &Value) -> Vec<Post> {
 
 pub fn parse_text(text: &str) -> Result<Vec<Post>, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("JSON 解析失败：{e}"))?;
+
+    // 我们自己导出的元数据（独立 JSON 或 xarc 里的 meta）直接反序列化，
+    // 不再走 X 原始 JSON 的字段映射；这样 imported_at 等字段也能原样保留。
+    let ours = v.get("schema").and_then(|s| s.as_str()) == Some("x-likes-meta")
+        || matches!(&v, Value::Array(a) if a.first().and_then(|x| x.get("id")).is_some()
+            && a.first().and_then(|x| x.get("text")).is_some());
+    if ours {
+        let posts_value = v.get("posts").cloned().unwrap_or(v);
+        let posts: Vec<Post> = serde_json::from_value(posts_value)
+            .map_err(|e| format!("元数据 JSON 结构不对：{e}"))?;
+        return Ok(posts);
+    }
+
     let posts = parse_value(&v);
     if posts.is_empty() {
         return Err("没有在 JSON 里找到推文，确认导出的是点赞列表原始数据".into());

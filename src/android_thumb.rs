@@ -167,16 +167,20 @@ fn load_class<'l>(env: &mut JNIEnv<'l>, activity: &GlobalRef, name: &str) -> Opt
         .l()
         .ok()?;
     let name = env.new_string(name).ok()?;
-    let class = env
-        .call_method(
-            &loader,
-            "loadClass",
-            "(Ljava/lang/String;)Ljava/lang/Class;",
-            &[JValue::Object(&name)],
-        )
-        .ok()?
-        .l()
-        .ok()?;
+    let res = env.call_method(
+        &loader,
+        "loadClass",
+        "(Ljava/lang/String;)Ljava/lang/Class;",
+        &[JValue::Object(&name)],
+    );
+    // 类找不到时 loadClass 会抛 ClassNotFoundException，只要不清就一直是挂起状态，
+    // 之后同一线程上的每一个 JNI 调用（NewStringUTF、CallStaticMethod…）都会失败，
+    // 报错还只有一句 "Java exception was thrown"。这里必须清干净。
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+        return None;
+    }
+    let class = res.ok()?.l().ok()?;
     Some(JClass::from(class))
 }
 

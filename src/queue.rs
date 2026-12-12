@@ -61,6 +61,14 @@ enum Fail {
     Transient(String),
     /// 链接失效、磁盘写不进去之类，重试没有意义
     Permanent(String),
+    /// 服务器明确说没有这条媒体（404 / 410）：已经下架，重试无意义。
+    ///
+    /// 比 `Permanent` 多做一件事——把整条帖子标成「已失效」，
+    /// 否则列表里永远显示「未下载」，用户点「下载未存档」会一次次去撞同一堵墙。
+    ///
+    /// 别把 **403** 归到这里：403 是「不让你取」（限流、节点被封、防盗链），
+    /// 媒体本身往往还在。曾经按 403 判定，一次批量下载就把 35 条好好的帖子标成了失效。
+    Gone(String),
     /// 用户取消了
     Cancelled,
 }
@@ -226,6 +234,8 @@ async fn run_post(queue: &Queue, store: &RwLock<Store>, client: &reqwest::Client
 
     let mut failures: Vec<String> = Vec::new();
     let mut cancelled = false;
+    // 任何一项媒体 404 / 410，整条帖子就算失效（同一条推文的媒体是一起下架的）
+    let mut gone = false;
     let running = || queue.status_of(id).as_deref() == Some(RUNNING);
     for (i, name) in task.names.iter().enumerate() {
         if !running() {
@@ -272,8 +282,34 @@ async fn run_post(queue: &Queue, store: &RwLock<Store>, client: &reqwest::Client
                 cancelled = true;
                 break;
             }
+            Err(Fail::Gone(msg)) => {
+                gone = true;
+                failures.push(format!("媒体 {}：{msg}（已下架）", i + 1));
+            }
             Err(Fail::Transient(msg)) | Err(Fail::Permanent(msg)) => {
                 failures.push(format!("媒体 {}：{}", i + 1, msg));
+            }
+        }
+    }
+
+    // 「已失效」落库：写进 posts.json，重启后筛选还在。
+    // 放在这一批媒体下完之后、生成 Markdown 之前——md 里要不要提这件事是另一回事。
+    //
+    // 反向也要处理：整条全部下成功时清掉旧标记。之前按 403 判定误伤过的帖子，
+    // 用户重新下一次就能自己恢复，不用手工改索引。
+    let all_ok = failures.is_empty() && !cancelled;
+    if gone || all_ok {
+        let mut s = store.write().await;
+        let mut changed = false;
+        if let Some(p) = s.posts.iter_mut().find(|p| p.id == id) {
+            if p.gone != gone {
+                p.gone = gone;
+                changed = true;
+            }
+        }
+        if changed {
+            if let Err(e) = s.save() {
+                failures.push(format!("记录失效状态失败：{e}"));
             }
         }
     }
@@ -387,7 +423,7 @@ async fn fetch_file(
         }
         match outcome {
             Ok(n) => return Ok(n),
-            Err(e @ (Fail::Permanent(_) | Fail::Cancelled)) => return Err(e),
+            Err(e @ (Fail::Permanent(_) | Fail::Gone(_) | Fail::Cancelled)) => return Err(e),
             Err(Fail::Transient(_)) if attempt < MAX_ATTEMPTS => {
                 let base = BACKOFF_MS.load(Ordering::Relaxed);
                 tokio::time::sleep(Duration::from_millis(base * (1 << (attempt - 1)) + jitter())).await;
@@ -415,8 +451,19 @@ async fn once(
         return Err(Fail::Transient(format!("HTTP {status}")));
     }
     if !status.is_success() {
-        // 403/404 多半是媒体已从 X 下架，半截文件没有保留的价值
+        // 半截文件没有保留的价值
         let _ = fs::remove_file(part);
+        // 404 / 410 才是「这条媒体不存在了」——只有它够格标成已失效
+        if status == reqwest::StatusCode::NOT_FOUND
+            || status == reqwest::StatusCode::GONE
+        {
+            return Err(Fail::Gone(format!("HTTP {status}")));
+        }
+        // 403 是「不让你取」而不是「没有」：限流、节点被 pbs 拦、防盗链都会回 403。
+        // 当成可重试的失败，帖子留在「未下载」里，用户换个时间（或换个网络）还能再下。
+        if status == reqwest::StatusCode::FORBIDDEN {
+            return Err(Fail::Transient(format!("HTTP {status}（节点被拒，稍后重试）")));
+        }
         return Err(Fail::Permanent(format!("HTTP {status}")));
     }
 
@@ -614,6 +661,7 @@ mod tests {
             views: 0,
             media,
             imported_at: String::new(),
+            gone: false,
         }
     }
 
@@ -713,6 +761,79 @@ mod tests {
         assert!(md.contains("- 未下载：图片 1"), "{md}");
         assert!(md.contains("![图片 2"), "{md}");
         let _ = fs::remove_dir_all(dir.parent().unwrap().parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn not_found_marks_the_post_as_gone() {
+        // 404 / 410 = 媒体在 X 上没了：不重试，并且要把帖子标成「已失效」落进索引
+        let (base, hits) = Mock {
+            fail_first: vec![("/del.jpg", 404, 99)],
+            ..Default::default()
+        }
+        .start();
+        let (store, queue) =
+            setup("gone", vec![post("9", vec![media(&base, "del.jpg", "jpg", "")])]).await;
+        queue.enqueue(&["9".into()]);
+        let job = wait_settled(&queue, "9").await;
+        assert_eq!(job.status, ERROR);
+        assert!(job.error.contains("404") && job.error.contains("已下架"), "{}", job.error);
+        assert_eq!(hits.lock().unwrap().len(), 1, "404 不该重试");
+        {
+            let s = store.read().await;
+            let p = s.posts.iter().find(|p| p.id == "9").unwrap();
+            assert!(p.gone, "404 要把帖子标成已失效");
+            let text = fs::read_to_string(s.data_dir().join("posts.json")).unwrap();
+            assert!(text.contains("\"gone\": true"), "失效状态要落盘：{text}");
+        }
+        let _ = fs::remove_dir_all(post_dir(&store, "9").await.parent().unwrap().parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn forbidden_is_retried_but_never_marks_gone() {
+        // 403 是「不让你取」（限流 / 节点被拒），不是「没有」：
+        // 必须照常重试，而且绝不能把帖子标成失效——这条是 35 条误判换来的。
+        BACKOFF_MS.store(5, Ordering::Relaxed);
+        let (base, hits) = Mock {
+            fail_first: vec![("/blocked.jpg", 403, 99)],
+            ..Default::default()
+        }
+        .start();
+        let (store, queue) =
+            setup("blocked", vec![post("9", vec![media(&base, "blocked.jpg", "jpg", "")])]).await;
+        queue.enqueue(&["9".into()]);
+        let job = wait_settled(&queue, "9").await;
+        assert_eq!(job.status, ERROR);
+        assert!(job.error.contains("403"), "{}", job.error);
+        assert!(hits.lock().unwrap().len() > 1, "403 要重试");
+        let s = store.read().await;
+        let p = s.posts.iter().find(|p| p.id == "9").unwrap();
+        assert!(!p.gone, "403 不能把帖子标成失效");
+        drop(s);
+        let _ = fs::remove_dir_all(post_dir(&store, "9").await.parent().unwrap().parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_successful_rerun_clears_the_gone_flag() {
+        // 误判过的帖子：重新下一次成功后应当自动恢复，不用手工改 posts.json
+        let (base, _) = Mock {
+            data: vec![("/ok.jpg", "ok")],
+            ..Default::default()
+        }
+        .start();
+        let (store, queue) =
+            setup("heal", vec![post("9", vec![media(&base, "ok.jpg", "jpg", "")])]).await;
+        {
+            let mut s = store.write().await;
+            s.posts.iter_mut().find(|p| p.id == "9").unwrap().gone = true;
+            s.save().unwrap();
+        }
+        queue.enqueue(&["9".into()]);
+        let job = wait_settled(&queue, "9").await;
+        assert_eq!(job.status, DONE, "{}", job.error);
+        let s = store.read().await;
+        assert!(!s.posts.iter().find(|p| p.id == "9").unwrap().gone, "下成功要清掉旧标记");
+        drop(s);
+        let _ = fs::remove_dir_all(post_dir(&store, "9").await.parent().unwrap().parent().unwrap());
     }
 
     #[tokio::test]

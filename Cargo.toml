@@ -12,12 +12,20 @@ name = "x-posts-manager"
 path = "src/main.rs"
 
 [dependencies]
+argon2 = "0.5"
 axum = "0.8.9"
+chacha20poly1305 = "0.10"
 chrono = "0.4.45"
+crc32fast = "1.5"
 dirs = "7.0.0"
+flate2 = "1.1"
+hmac = "0.12"
+rand = "0.9"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.10"
 tokio = { version = "1.54.1", features = ["full"] }
+zeroize = "1.8"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs"] }
 
@@ -34,4 +42,11 @@ reqwest = { version = "0.13.5", default-features = false, features = ["native-tl
 [target.'cfg(target_os = "android")'.dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# reqwest 0.13 的 rustls 路径强绑 rustls-platform-verifier（0.7，用 jni 0.22），
+# 在 Android 上必须先用 JavaVM + Context 初始化，否则第一次 TLS 握手直接 abort
+# （现象就是列表快速下滑时进程闪退，abort message 是
+#  "Expect rustls-platform-verifier to be initialized"）。
+# 这里改用内置的 Mozilla 根证书，自己构造 ClientConfig 交给 reqwest，
+# 完全不碰平台验证器——纯数据、无 JNI、行为在两端一致。
+webpki-roots = "1"
 jni = { version = "0.21", default-features = false }

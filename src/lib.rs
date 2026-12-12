@@ -12,6 +12,7 @@ pub mod queue;
 pub mod store;
 pub mod thumb;
 pub mod util;
+pub mod archive;
 pub mod xapi;
 
 /// Android 专属：通过 JNI 调系统 `MediaMetadataRetriever` 抽帧，替代外部 ffmpeg。
@@ -89,6 +90,23 @@ pub fn build_client() -> reqwest::Client {
         .connect_timeout(std::time::Duration::from_secs(30))
         .read_timeout(std::time::Duration::from_secs(90))
         .user_agent(UA);
+
+    // Android：自带 Mozilla 根证书，自己造 rustls 配置交给 reqwest。
+    //
+    // 不能用默认路径：reqwest 0.13 的 rustls 后端强绑 `rustls-platform-verifier`，
+    // 它在 Android 上要先拿 JavaVM + Activity 做初始化，没初始化就 panic
+    // （"Expect rustls-platform-verifier to be initialized"），而 release 是
+    // `panic = "abort"`，整个进程直接退——表现就是列表快速下滑时闪退。
+    // 我们自己装根证书既不依赖 JNI，也不受机型/系统根证书库差异影响。
+    #[cfg(target_os = "android")]
+    {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        builder = builder.use_preconfigured_tls(tls);
+    }
     // 尊重系统代理（有 HTTP(S)_PROXY 时走代理，没有就直连）
     for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
         if let Ok(val) = std::env::var(key) {
