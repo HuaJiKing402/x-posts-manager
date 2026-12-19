@@ -2253,11 +2253,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
-name = "x-posts-manager"
+name = "x-post-core"
 version = "0.1.0"
 dependencies = [
  "argon2",
- "axum",
  "chacha20poly1305",
  "chrono",
  "crc32fast",
@@ -2272,10 +2271,22 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
- "tower",
- "tower-http 0.7.1",
  "webpki-roots",
  "zeroize",
+]
+
+[[package]]
+name = "x-posts-manager"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tower-http 0.7.1",
+ "x-post-core",
 ]
 
 [[package]]

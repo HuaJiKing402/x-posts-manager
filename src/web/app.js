@@ -55,20 +55,30 @@
 
   // 任务状态 → 标签文字/颜色；why 是给用户看的原因（悬停提示、详情里显示）
   function jobLabel(j) {
-    if (j.status === 'queued') return { t: '排队中', c: 'run' };
+    if (j.status === 'queued') return { t: '排队', c: 'run' };
     if (j.status === 'running') return { t: '下载中 ' + j.done + '/' + j.total, c: 'run' };
     if (j.status === 'error') return { t: '失败', c: 'err', why: j.error };
-    if (j.status === 'partial') return { t: '部分完成', c: 'part', why: j.error };
+    if (j.status === 'partial') return { t: '部分', c: 'part', why: j.error };
     return null;
   }
 
+  // 后端用 x-post-core 的 PostState 算好存档状态，前端不再自己判。
+  // BadgeKind → CSS class：Ok=ok / Warn=part / Err=err / Neutral=空
+  const BADGE_CLASS = { Ok: 'ok', Warn: 'part', Err: 'err', Neutral: '' };
+  const STATE_TEXT = {
+    Archived: '已存档', Partial: '部分下载', Pending: '未下载',
+    TextOnly: '无媒体', Gone: '媒体已失效',
+  };
   function statusOf(p) {
+    // 下载中的任务状态是动态的，仍由前端 jobs 覆盖；其余走后端判定
     const j = state.jobs[p.id];
     const label = j ? jobLabel(j) : null;
     if (label) return label;
-    if (p.media.length && p.dl >= p.media.length) return { t: '已存档', c: 'ok' };
-    if (p.dl > 0) return { t: '部分 ' + p.dl + '/' + p.media.length, c: 'part' };
-    return { t: p.media.length ? '未下载' : (p.md ? '已存档' : '无媒体'), c: p.md ? 'ok' : '' };
+    if (p.state) {
+      const cls = BADGE_CLASS[p.badge] ?? '';
+      return { t: STATE_TEXT[p.state] || '', c: cls };
+    }
+    return { t: '', c: '' };
   }
 
   function fileUrl(f, id) {
@@ -218,8 +228,8 @@
         if (state.author) l = l.filter((p) => p.sn === state.author);
         const q = state.q.trim().toLowerCase();
         if (q) l = l.filter((p) => (p.text + ' ' + p.name + ' ' + p.sn).toLowerCase().includes(q));
-        if (state.filter === 'archived') l = l.filter((p) => p.media.length && p.dl >= p.media.length);
-        else if (state.filter === 'pending') l = l.filter((p) => p.dl < p.media.length);
+        if (state.filter === 'archived') l = l.filter((p) => p.state === 'Archived');
+        else if (state.filter === 'pending') l = l.filter((p) => p.state === 'Pending' || p.state === 'Partial');
         else if (state.filter === 'video') l = l.filter((p) => p.media.some((m) => m.kind !== 'photo'));
         else if (state.filter === 'photo') l = l.filter((p) => p.media.some((m) => m.kind === 'photo'));
         const sorters = {
@@ -238,7 +248,7 @@
           if (!a) { a = { sn: p.sn, name: p.name, count: 0, saved: 0, media: 0, bytes: 0 }; map.set(p.sn, a); }
           a.count += 1;
           if (p.name.length > a.name.length) a.name = p.name;
-          if (p.media.length && p.dl >= p.media.length) a.saved += 1;
+          if (p.state === 'Archived') a.saved += 1;
           a.media += p.media.length;
           a.bytes += p.bytes;
         }
@@ -412,7 +422,7 @@
       });
 
       const total = computed(() => state.posts.length);
-      const archived = computed(() => state.posts.reduce((n, p) => n + (p.media.length && p.dl >= p.media.length ? 1 : 0), 0));
+      const archived = computed(() => state.posts.reduce((n, p) => n + (p.state === 'Archived' ? 1 : 0), 0));
       const size = computed(() => state.posts.reduce((a, p) => a + p.bytes, 0));
       const toggleSel = (id, on) => {
         const i = state.selected.indexOf(id);
@@ -452,7 +462,7 @@
         },
         downloadSelected() { download(state.selected.slice()); },
         downloadAuthor(sn) {
-          const ids = state.posts.filter((p) => p.sn === sn && p.media.length && p.dl < p.media.length).map((p) => p.id);
+          const ids = state.posts.filter((p) => p.sn === sn && (p.state === 'Pending' || p.state === 'Partial')).map((p) => p.id);
           if (!ids.length) return toast('该作者没有待下载的媒体');
           download(ids, '@' + sn);
         },

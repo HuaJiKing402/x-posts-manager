@@ -2,7 +2,8 @@
 //! 不含业务规则。
 
 use xarch::model::Post;
-use xarch::{config, thumb, util, xapi, App};
+use xarch::view::{BadgeKind, PostState};
+use xarch::{config, thumb, util, xapi, App};  // thumb 只取 load/content_type，HTTP 封装在本文件
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
@@ -53,11 +54,18 @@ struct PostView {
     dl: usize,
     bytes: u64,
     md: bool,
+    /// 核心库统一算出的存档状态（前端不再自己判）
+    state: PostState,
+    /// 徽章语义类别，前端按它上色
+    badge: BadgeKind,
 }
 
 fn view(s: &xarch::store::Store, p: &Post) -> PostView {
     let (dl, bytes) = s.downloaded(p);
     let listing = s.listing(&s.post_dir(p));
+    let md = s.has_md_in(p, &listing);
+    let state = PostState::of(p.media.len(), dl, md, p.gone);
+    let (_, badge) = state.badge();
     let base = format!("{}/status/", p.sn);
     PostView {
         id: p.id.clone(),
@@ -95,7 +103,9 @@ fn view(s: &xarch::store::Store, p: &Post) -> PostView {
             .collect(),
         dl,
         bytes,
-        md: s.has_md_in(p, &listing),
+        md,
+        state,
+        badge,
     }
 }
 
@@ -380,12 +390,42 @@ fn flag(v: &Option<String>) -> bool {
     matches!(v.as_deref(), Some("1") | Some("true") | Some("yes"))
 }
 
+/// Web 侧的缩略图响应封装。核心库只提供 `thumb::load`（返回 Thumb），
+/// 不认识 HTTP；把字节流翻成响应是 web 外壳的职责。
+async fn thumb_response(
+    app: &App,
+    id: &str,
+    idx: usize,
+    force: bool,
+    want_frame: bool,
+) -> Response {
+    if want_frame && !thumb::frame_available() {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            "缺少截帧能力（桌面需要 ffmpeg，Android 需要抽帧桥）",
+        )
+            .into_response();
+    }
+    match thumb::load(app, id, idx, force, want_frame).await {
+        Some(t) => (
+            StatusCode::OK,
+            [
+                ("content-type", thumb::content_type(&t.bytes)),
+                ("cache-control", "public, max-age=604800"),
+            ],
+            t.bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn api_thumb(
     State(app): State<Arc<App>>,
     Path((id, idx)): Path<(String, usize)>,
     Query(q): Query<ThumbQuery>,
 ) -> Response {
-    thumb::get(&app, &id, idx, flag(&q.force), flag(&q.frame)).await
+    thumb_response(&app, &id, idx, flag(&q.force), flag(&q.frame)).await
 }
 
 async fn api_candidates(State(app): State<Arc<App>>) -> impl IntoResponse {
