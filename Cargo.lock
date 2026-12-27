@@ -2259,6 +2259,8 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 [[package]]
 name = "x-post-core"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc17ef612a77f51e121403a7018943411b7415a50ec2bf6e321344560b636944"
 dependencies = [
  "argon2",
  "chacha20poly1305",

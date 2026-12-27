@@ -10,7 +10,7 @@ name = "x-posts-manager"
 path = "src/main.rs"
 
 [dependencies]
-xarch = { package = "x-post-core", path = "../x-post-core" }
+xarch = { package = "x-post-core", version = "0.1" }
 axum = "0.8.9"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs"] }
